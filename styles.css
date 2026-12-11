@@ -368,8 +368,8 @@ body.chrome-on .chrome-el {
   background: rgba(139, 135, 245, 0.08);
 }
 
-/* Right Overflow Panel */
-.overflow-header {
+/* Right Stash Panel */
+.stash-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -406,13 +406,13 @@ body.chrome-on .chrome-el {
   border-color: var(--border-strong);
 }
 
-.overflow-list {
+.stash-list {
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 
-.overflow-item {
+.stash-item {
   position: relative;
   padding: 8px 10px;
   margin: 0 -10px;
@@ -422,16 +422,16 @@ body.chrome-on .chrome-el {
   cursor: grab;
 }
 
-.overflow-item:hover {
+.stash-item:hover {
   background: rgba(255, 255, 255, 0.025);
   border-color: var(--border);
 }
 
-.overflow-item.dragging {
+.stash-item.dragging {
   opacity: 0.45;
 }
 
-.overflow-item-editor {
+.stash-item-editor {
   font-family: var(--mono);
   font-size: 12.5px;
   line-height: 1.65;
@@ -442,7 +442,7 @@ body.chrome-on .chrome-el {
   cursor: text;
 }
 
-.overflow-item-actions {
+.stash-item-actions {
   position: absolute;
   top: 4px;
   right: 6px;
@@ -452,11 +452,11 @@ body.chrome-on .chrome-el {
   transition: opacity 0.14s ease;
 }
 
-.overflow-item:hover .overflow-item-actions {
+.stash-item:hover .stash-item-actions {
   opacity: 1;
 }
 
-.overflow-mini-btn {
+.stash-mini-btn {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   color: var(--text-muted);
@@ -467,12 +467,12 @@ body.chrome-on .chrome-el {
   cursor: pointer;
 }
 
-.overflow-mini-btn:hover {
+.stash-mini-btn:hover {
   color: var(--text);
   border-color: var(--accent);
 }
 
-.overflow-mini-btn.del:hover {
+.stash-mini-btn.del:hover {
   color: var(--danger);
   border-color: var(--danger);
 }
@@ -797,25 +797,6 @@ body.annotations-on .alt-span .alt-dots {
   color: var(--text);
 }
 
-.linkedin-btn {
-  position: relative;
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
-}
-
-.linkedin-box {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 17px;
-  height: 17px;
-  border: 1.3px solid currentColor;
-  border-radius: 3px;
-  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-}
-
 .lab-btn {
   background: transparent;
   border: 1px dashed var(--border-strong);
@@ -836,7 +817,7 @@ body.annotations-on .alt-span .alt-dots {
   background: rgba(139, 135, 245, 0.08);
 }
 
-.xyz-btn {
+.stash-btn {
   background: transparent;
   border: 1px solid var(--border-strong);
   color: var(--text-muted);
@@ -849,8 +830,8 @@ body.annotations-on .alt-span .alt-dots {
   transition: all 0.16s ease;
 }
 
-.xyz-btn:hover,
-.xyz-btn.active {
+.stash-btn:hover,
+.stash-btn.active {
   color: var(--text);
   border-color: var(--accent);
   background: rgba(139, 135, 245, 0.08);
@@ -1246,21 +1227,6 @@ body.annotations-on .alt-span .alt-dots {
   word-break: break-all;
 }
 
-.x-preview-text {
-  width: 100%;
-  height: 190px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 12px;
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: 12.5px;
-  line-height: 1.6;
-  resize: vertical;
-  outline: none;
-}
-
 .modal-footer-row {
   display: flex;
   align-items: center;
@@ -1271,11 +1237,6 @@ body.annotations-on .alt-span .alt-dots {
 .modal-btn-row {
   display: flex;
   gap: 8px;
-}
-
-.x-char-count {
-  font-size: 11.5px;
-  color: var(--text-muted);
 }
 
 .shortcut-list {
@@ -1302,17 +1263,6 @@ body.annotations-on .alt-span .alt-dots {
   color: var(--accent);
 }
 
-/* Shatter particles for LinkedIn easter egg */
-.shatter-particle {
-  position: fixed;
-  width: 4px;
-  height: 4px;
-  background: var(--text-muted);
-  border-radius: 1px;
-  pointer-events: none;
-  z-index: 100;
-}
-
 /* Toast */
 .toast {
   position: fixed;
@@ -1333,4 +1283,10 @@ body.annotations-on .alt-span .alt-dots {
 @keyframes fadeSlide {
   from { opacity: 0; transform: translate(-50%, -6px); }
   to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* Unsaved changes waiting for autosave */
+.word-count.unsaved::after {
+  content: ' •';
+  color: var(--accent);
 }

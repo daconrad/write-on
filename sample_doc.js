@@ -261,7 +261,7 @@ window.WRITE_ON_SAMPLE_DOC = {
       ]
     }
   ],
-  overflow: [
+  stash: [
     {
       id: 'ov1',
       text: "Possible is usually the trickiest category because the realistic list of things that should be possible will often be significantly longer than the list of things that should be obvious or easy."
@@ -302,10 +302,10 @@ window.WRITE_ON_BLANK_DOC = {
       paraVariants: [
         {
           author: 'human',
-          segments: [{ type: 'text', text: 'Start writing here. Right-click any word, sentence, or paragraph to add alternatives, ghost it, or stash it in Overflow.' }]
+          segments: [{ type: 'text', text: 'Start writing here. Right-click any word, sentence, or paragraph to add alternatives, ghost it, or stash it.' }]
         }
       ]
     }
   ],
-  overflow: []
+  stash: []
 };
