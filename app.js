@@ -2232,12 +2232,22 @@
     renderDocList();
   }
 
-  document.getElementById('doc-new-btn').addEventListener('click', async () => {
-    if (await createDocument(window.WRITE_ON_BLANK_DOC)) {
-      el.fileModal.classList.add('hidden');
-      el.canvas.querySelector('.block-content')?.focus();
+  // New blank document, with its "Untitled" title selected so typing replaces it.
+  async function newDocument() {
+    if (!(await createDocument(window.WRITE_ON_BLANK_DOC))) return;
+    el.fileModal.classList.add('hidden');
+    const title = el.canvas.querySelector('.block-content');
+    if (title) {
+      title.focus();
+      const range = document.createRange();
+      range.selectNodeContents(title);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
     }
-  });
+  }
+
+  document.getElementById('doc-new-btn').addEventListener('click', newDocument);
 
   document.getElementById('doc-sample-btn').addEventListener('click', async () => {
     if (await createDocument(window.WRITE_ON_SAMPLE_DOC, { toastMsg: "Created a copy of Jason Fried's sample essay" })) {
@@ -2390,6 +2400,15 @@
         cycleParaAlt(ui.hoveredParaBlockId, delta);
         return;
       }
+    }
+
+    // New document: Ctrl+Alt+N (Cmd+Option+N on Mac). Ctrl/Cmd+N and
+    // Ctrl/Cmd+Shift+N belong to the browser. e.code is used because Option+N
+    // on a Mac produces a dead key rather than "n".
+    if (mod && e.altKey && !e.shiftKey && e.code === 'KeyN') {
+      e.preventDefault();
+      newDocument();
+      return;
     }
 
     if (mod && e.shiftKey && e.key.toLowerCase() === 'a') {

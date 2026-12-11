@@ -1184,6 +1184,12 @@ body.annotations-on .alt-span .alt-dots {
   background: rgba(139, 135, 245, 0.1);
 }
 
+.modal-btn-shortcut {
+  float: right;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .modal-btn.primary {
   background: rgba(139, 135, 245, 0.2);
   border-color: var(--accent);
