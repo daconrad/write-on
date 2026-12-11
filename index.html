@@ -87,14 +87,14 @@
       </div>
     </main>
 
-    <!-- Right Sidebar: Overflow Panel -->
-    <aside id="overflow-sidebar" class="sidebar sidebar-right" aria-label="Overflow">
+    <!-- Right Sidebar: Stash Panel -->
+    <aside id="stash-sidebar" class="sidebar sidebar-right" aria-label="Stash">
       <div class="sidebar-inner">
-        <div class="overflow-header">
-          <span class="handwritten-title">Overflow</span>
-          <button id="overflow-add-btn" class="subtle-icon-btn" title="Add note to Overflow">+</button>
+        <div class="stash-header">
+          <span class="handwritten-title">Stash</span>
+          <button id="stash-add-btn" class="subtle-icon-btn" title="Add note to Stash">+</button>
         </div>
-        <div id="overflow-list" class="overflow-list"></div>
+        <div id="stash-list" class="stash-list"></div>
       </div>
       <div class="sidebar-footer">ctrl+↵ or drag into the page to use</div>
     </aside>
@@ -205,14 +205,6 @@
           <path d="M2.5 5C2.5 4.45 2.95 4 3.5 4H7.2L8.7 5.5H14.5C15.05 5.5 15.5 5.95 15.5 6.5V13.5C15.5 14.05 15.05 14.5 14.5 14.5H3.5C2.95 14.5 2.5 14.05 2.5 13.5V5Z" stroke="currentColor" stroke-width="1.3" />
         </svg>
       </button>
-      <button id="post-x-btn" class="bottom-icon-btn" title="Post to X">
-        <svg width="15" height="15" viewBox="0 0 18 18" fill="none">
-          <path d="M3 3L15 15M15 3L3 15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-        </svg>
-      </button>
-      <button id="post-linkedin-btn" class="bottom-icon-btn linkedin-btn" title="Post to LinkedIn">
-        <span class="linkedin-box">in</span>
-      </button>
     </div>
 
     <div class="bottom-center">
@@ -220,7 +212,7 @@
     </div>
 
     <div class="bottom-right">
-      <button id="overflow-btn" class="xyz-btn" title="Toggle Overflow stash (Ctrl+Shift+O)">XYZ</button>
+      <button id="stash-btn" class="stash-btn" title="Toggle Stash (Ctrl+Shift+O)">Stash</button>
     </div>
   </footer>
 
@@ -239,7 +231,7 @@
       <span class="ctx-shortcut">Ctrl+G</span>
     </button>
     <button class="ctx-item" data-action="stash">
-      <span>Stash this in Overflow</span>
+      <span>Stash this</span>
       <span class="ctx-shortcut">Ctrl+Shift+O</span>
     </button>
   </div>
@@ -267,27 +259,6 @@
     </div>
   </div>
 
-  <!-- Post to X Modal -->
-  <div id="x-modal" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <span class="handwritten-title">Post to X</span>
-        <button class="modal-close" data-close="x-modal">×</button>
-      </div>
-      <div class="modal-body">
-        <p class="modal-sub">Clean text with your active alternatives applied and ghosted passages excluded:</p>
-        <textarea id="x-preview-text" class="x-preview-text" readonly></textarea>
-        <div class="modal-footer-row">
-          <span id="x-char-count" class="x-char-count">0 chars</span>
-          <div class="modal-btn-row">
-            <button id="x-copy-btn" class="modal-btn">Copy text</button>
-            <button id="x-open-intent-btn" class="modal-btn primary">Open X composer ↗</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <!-- Keyboard Shortcuts Modal -->
   <div id="shortcuts-modal" class="modal-backdrop hidden">
     <div class="modal-card">
@@ -302,10 +273,11 @@
           <div class="shortcut-row"><span>Open Alternatives panel</span><kbd>Ctrl+Shift+A</kbd></div>
           <div class="shortcut-row"><span>AI alternatives for selection</span><kbd>Ctrl+Shift+S</kbd></div>
           <div class="shortcut-row"><span>Ghost / Revive selection</span><kbd>Ctrl+G</kbd></div>
-          <div class="shortcut-row"><span>Toggle / Stash in Overflow</span><kbd>Ctrl+Shift+O</kbd></div>
+          <div class="shortcut-row"><span>Toggle Stash / stash selection</span><kbd>Ctrl+Shift+O</kbd></div>
           <div class="shortcut-row"><span>Open The Lab</span><kbd>Ctrl+L</kbd></div>
+          <div class="shortcut-row"><span>Select the whole document</span><kbd>Ctrl+A</kbd></div>
           <div class="shortcut-row"><span>New document</span><kbd>Ctrl+Alt+N</kbd></div>
-          <div class="shortcut-row"><span>Save now (documents also autosave)</span><kbd>Ctrl+S</kbd></div>
+          <div class="shortcut-row"><span>Save now (also autosaves every 60s)</span><kbd>Ctrl+S</kbd></div>
           <div class="shortcut-row"><span>Undo / Redo</span><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></div>
           <div class="shortcut-row"><span>Close panel / popover</span><kbd>Esc</kbd></div>
         </div>

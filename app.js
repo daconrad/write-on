@@ -144,7 +144,7 @@
     annotationsOn: true,
     markdownMode: false,
     altSidebarOpen: false,
-    overflowOpen: false,
+    stashOpen: false,
     labOpen: false,
     // Active target in Left Alternatives Sidebar
     altTarget: null, // { blockId, scope: 'word'|'sentence'|'paragraph', altId? }
@@ -157,18 +157,16 @@
     activeDiag: null, // { type, title, marksByBlock, totalCount }
     // Active Trim Preview
     activeTrim: null, // { percent, title, cutsByBlock, totalWords, walkIndex }
-    // LinkedIn runaway counter
-    linkedinDodges: 0
   };
 
   // ---- Document Store (.md files on disk via server.py) ----
   // Each document is a Markdown file. The readable body holds the text with the
   // active alternatives applied (ghosted passages left out). Alternatives, ghosts
-  // and Overflow ride along in a trailing HTML comment, which Markdown renderers
+  // and Stash ride along in a trailing HTML comment, which Markdown renderers
   // hide. If the body is edited outside Write_On, the edited body wins.
   const META_OPEN = '<!-- write-on';
   const META_CLOSE = '-->';
-  const SAVE_DELAY_MS = 700;
+  const AUTOSAVE_INTERVAL_MS = 60 * 1000; // autosave every 60 seconds when there are changes
 
   const store = {
     backend: null, // serverBackend or a folder backend (see below)
@@ -215,7 +213,7 @@
           paraVariants: [{ author: 'human', segments: [{ type: 'text', text: isHeading ? p.replace(/^#{1,6} /, '') : p }] }]
         };
       }),
-      overflow: []
+      stash: []
     };
   }
 
@@ -227,7 +225,18 @@
     return `${body}\n\n${META_OPEN}\n${json}\n${META_CLOSE}\n`;
   }
 
+  // Older files call the Stash "overflow"; read either key.
+  function normalizeDoc(d) {
+    if (!Array.isArray(d.stash)) d.stash = Array.isArray(d.overflow) ? d.overflow : [];
+    delete d.overflow;
+    return d;
+  }
+
   function parseDocFile(text) {
+    return normalizeDoc(parseDocFileRaw(text));
+  }
+
+  function parseDocFileRaw(text) {
     const metaIdx = text.lastIndexOf(META_OPEN);
     let body = text;
     let meta = null;
@@ -244,9 +253,9 @@
     }
     if (meta && meta.doc && Array.isArray(meta.doc.blocks) && meta.doc.blocks.length) {
       if (meta.bodyHash === hashString(body.trim())) return meta.doc;
-      // Body was edited in another editor: take the new text, keep the Overflow stash.
+      // Body was edited in another editor: take the new text, keep the Stash.
       const fresh = markdownToDoc(body);
-      fresh.overflow = Array.isArray(meta.doc.overflow) ? meta.doc.overflow : [];
+      fresh.stash = normalizeDoc(meta.doc).stash;
       return fresh;
     }
     return markdownToDoc(body);
@@ -387,11 +396,20 @@
 
   const folderPickerSupported = typeof window.showDirectoryPicker === 'function';
 
+  // Marks the document as changed. The autosave timer below writes it to disk;
+  // Ctrl/Cmd+S, the Save button, switching documents and closing the tab save at once.
   function persist() {
     store.dirty = true;
-    if (!store.available || !store.name) return;
-    clearTimeout(store.saveTimer);
-    store.saveTimer = setTimeout(() => { saveNow(); }, SAVE_DELAY_MS);
+    updateSaveState();
+  }
+
+  setInterval(() => {
+    if (store.dirty && store.available && store.name) saveNow();
+  }, AUTOSAVE_INTERVAL_MS);
+
+  // Small "unsaved" marker next to the word count while changes wait for autosave.
+  function updateSaveState() {
+    if (el && el.wordCountBtn) el.wordCountBtn.classList.toggle('unsaved', store.dirty && store.available);
   }
 
   // Saves are chained so two writes to the same file never race.
@@ -410,6 +428,7 @@
         store.dirty = true;
         showToast(`Could not save ${store.name}: ${err.message}`);
       }
+      updateSaveState();
     });
     return store.saveChain;
   }
@@ -553,11 +572,15 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && store.dirty) saveNow();
   });
-  window.addEventListener('beforeunload', () => {
+  window.addEventListener('beforeunload', (e) => {
     if (!store.available || !store.name || !store.dirty) return;
     clearTimeout(store.saveTimer);
     if (store.backend.kind !== 'server') {
+      // Folder writes are async and may not finish while the tab closes, so ask
+      // the browser to confirm leaving while unsaved changes exist.
       saveNow();
+      e.preventDefault();
+      e.returnValue = '';
       return;
     }
     try {
@@ -613,10 +636,10 @@
     altAiBtn: document.getElementById('alt-ai-btn'),
     canvas: document.getElementById('document-canvas'),
     markdownView: document.getElementById('markdown-view'),
-    overflowSidebar: document.getElementById('overflow-sidebar'),
-    overflowList: document.getElementById('overflow-list'),
-    overflowAddBtn: document.getElementById('overflow-add-btn'),
-    overflowBtn: document.getElementById('overflow-btn'),
+    stashSidebar: document.getElementById('stash-sidebar'),
+    stashList: document.getElementById('stash-list'),
+    stashAddBtn: document.getElementById('stash-add-btn'),
+    stashBtn: document.getElementById('stash-btn'),
     labBtn: document.getElementById('lab-btn'),
     labPopover: document.getElementById('lab-popover'),
     labFilterInput: document.getElementById('lab-filter-input'),
@@ -645,17 +668,12 @@
     docList: document.getElementById('doc-list'),
     docFolder: document.getElementById('doc-folder'),
     docFolderBtn: document.getElementById('doc-folder-btn'),
-    postXBtn: document.getElementById('post-x-btn'),
-    postLinkedinBtn: document.getElementById('post-linkedin-btn'),
     ctxMenu: document.getElementById('context-menu'),
     ctxAltLabel: document.getElementById('ctx-alt-label'),
     ctxAiLabel: document.getElementById('ctx-ai-label'),
     ctxGhostLabel: document.getElementById('ctx-ghost-label'),
     fileModal: document.getElementById('file-modal'),
     fileInput: document.getElementById('file-input'),
-    xModal: document.getElementById('x-modal'),
-    xPreviewText: document.getElementById('x-preview-text'),
-    xCharCount: document.getElementById('x-char-count'),
     shortcutsModal: document.getElementById('shortcuts-modal'),
     toast: document.getElementById('toast')
   };
@@ -687,6 +705,11 @@
   // ---- Render Document Canvas ----
   function renderDocument() {
     el.canvas.innerHTML = '';
+    // The whole canvas is one editing host so a selection can span paragraphs
+    // (drag across them, or Ctrl/Cmd+A). Trim and Lab modes are read-only.
+    const editable = !ui.activeTrim && !ui.activeDiag;
+    el.canvas.contentEditable = editable ? 'true' : 'false';
+    el.canvas.spellcheck = false;
 
     doc.blocks.forEach((block, blockIdx) => {
       const blockEl = document.createElement('div');
@@ -702,6 +725,7 @@
 
         const gutter = document.createElement('div');
         gutter.className = 'para-alt-gutter';
+        gutter.contentEditable = 'false';
         gutter.title = 'Paragraph alternatives (hover & press ← / → or click)';
 
         const dots = document.createElement('div');
@@ -736,9 +760,9 @@
         }
       });
 
-      // Drag & drop from Overflow
+      // Drag & drop from Stash
       blockEl.addEventListener('dragover', (e) => {
-        if (e.dataTransfer.types.includes('text/x-writeon-overflow')) {
+        if (e.dataTransfer.types.includes('text/x-writeon-stash')) {
           e.preventDefault();
           const rect = blockEl.getBoundingClientRect();
           const after = e.clientY > rect.top + rect.height / 2;
@@ -750,12 +774,12 @@
         blockEl.classList.remove('drop-target-before', 'drop-target-after');
       });
       blockEl.addEventListener('drop', (e) => {
-        const overflowId = e.dataTransfer.getData('text/x-writeon-overflow');
-        if (!overflowId) return;
+        const stashId = e.dataTransfer.getData('text/x-writeon-stash');
+        if (!stashId) return;
         e.preventDefault();
         const after = blockEl.classList.contains('drop-target-after');
         blockEl.classList.remove('drop-target-before', 'drop-target-after');
-        insertOverflowAt(overflowId, after ? blockIdx + 1 : blockIdx);
+        insertStashAt(stashId, after ? blockIdx + 1 : blockIdx);
       });
 
       const contentEl = document.createElement('div');
@@ -770,12 +794,8 @@
         contentEl.contentEditable = 'false';
         renderDiagBlock(contentEl, block);
       } else {
-        contentEl.contentEditable = 'true';
-        contentEl.spellcheck = false;
+        // Editing is handled once on the canvas (see "Editing across paragraphs").
         renderEditableBlock(contentEl, block);
-
-        contentEl.addEventListener('input', () => syncBlockFromDom(block.id, contentEl));
-        contentEl.addEventListener('keydown', (e) => handleBlockKeydown(e, block, contentEl));
       }
 
       blockEl.appendChild(contentEl);
@@ -994,7 +1014,7 @@
       renderDocument();
       const nextEl = el.canvas.querySelector(`.block-content[data-block-id="${newBlock.id}"]`);
       if (nextEl) {
-        nextEl.focus();
+        el.canvas.focus({ preventScroll: true });
         placeCaretAtStart(nextEl);
       }
     } else if (e.key === 'Backspace') {
@@ -1014,9 +1034,31 @@
           renderDocument();
           const prevEl = el.canvas.querySelector(`.block-content[data-block-id="${prevBlock.id}"]`);
           if (prevEl) {
-            prevEl.focus();
+            el.canvas.focus({ preventScroll: true });
             placeCaretAtOffset(prevEl, joinPos);
           }
+        } else {
+          e.preventDefault(); // nothing before the first paragraph
+        }
+      }
+    } else if (e.key === 'Delete') {
+      // Forward-delete at the end of a paragraph joins the next one into it.
+      const sel = window.getSelection();
+      const len = contentEl.textContent.length;
+      if (sel && sel.isCollapsed && getCaretOffsetInBlock(contentEl) >= len) {
+        e.preventDefault();
+        const idx = doc.blocks.findIndex(b => b.id === block.id);
+        if (idx < doc.blocks.length - 1) {
+          pushUndo();
+          const nextBlock = doc.blocks[idx + 1];
+          const curVar = block.paraVariants[block.activeParaIndex];
+          const nextVar = nextBlock.paraVariants[nextBlock.activeParaIndex];
+          const joinPos = getBlockPlainText(block).length;
+          curVar.segments = mergeTextSegments(curVar.segments.concat(nextVar.segments));
+          doc.blocks.splice(idx + 1, 1);
+          persist();
+          renderDocument();
+          focusBlockAt(block.id, joinPos);
         }
       }
     }
@@ -1071,6 +1113,313 @@
     // Exclude .alt-dots text (they have no text anyway)
     return pre.toString().length;
   }
+
+
+  // ---- Editing across paragraphs ----
+  // The browser edits text inside one paragraph natively. Anything that would
+  // change paragraph structure (Enter, joining, deleting or typing over a
+  // selection that spans paragraphs, multi-paragraph paste) goes through the
+  // document model and re-renders, so the DOM never drifts from doc.blocks.
+
+  function blockContentEls() {
+    return [...el.canvas.querySelectorAll('.block-content')];
+  }
+
+  function focusBlockAt(blockId, offset) {
+    const target = el.canvas.querySelector(`.block-content[data-block-id="${blockId}"]`);
+    if (!target) return;
+    el.canvas.focus({ preventScroll: true });
+    placeCaretAtOffset(target, offset);
+  }
+
+  function offsetInContent(contentEl, node, offset) {
+    const pre = document.createRange();
+    pre.selectNodeContents(contentEl);
+    pre.setEnd(node, offset);
+    return pre.toString().length;
+  }
+
+  // Map a DOM point (possibly between paragraphs, e.g. after Ctrl+A) to
+  // { blockId, offset }. Start points snap forward, end points snap backward.
+  function resolvePoint(node, offset, isStart) {
+    const els = blockContentEls();
+    if (!els.length) return null;
+    const ordered = isStart ? els : els.slice().reverse();
+    for (const ce of ordered) {
+      const r = document.createRange();
+      r.selectNodeContents(ce);
+      let cmp;
+      try { cmp = r.comparePoint(node, offset); } catch (_) { continue; }
+      if (cmp === 0) return { blockId: ce.dataset.blockId, offset: offsetInContent(ce, node, offset) };
+      if (isStart && cmp < 0) return { blockId: ce.dataset.blockId, offset: 0 };
+      if (!isStart && cmp > 0) return { blockId: ce.dataset.blockId, offset: ce.textContent.length };
+    }
+    return null;
+  }
+
+  // Current selection in model terms, or null when it is outside the page.
+  function getModelSelection() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    if (!el.canvas.contains(range.commonAncestorContainer)) return null;
+    const start = resolvePoint(range.startContainer, range.startOffset, true);
+    const end = resolvePoint(range.endContainer, range.endOffset, false);
+    if (!start || !end) return null;
+    const si = doc.blocks.findIndex(b => b.id === start.blockId);
+    const ei = doc.blocks.findIndex(b => b.id === end.blockId);
+    if (si < 0 || ei < 0) return null;
+    return { start, end, si, ei, collapsed: range.collapsed, multi: si !== ei };
+  }
+
+  function segText(seg) {
+    if (seg.type === 'alt') return seg.options[seg.activeIndex]?.text || '';
+    return seg.text || '';
+  }
+
+  function mergeTextSegments(segments) {
+    const out = [];
+    segments.forEach(seg => {
+      const last = out[out.length - 1];
+      if (seg.type === 'text' && last && last.type === 'text') last.text += seg.text;
+      else out.push(seg);
+    });
+    return out.length ? out : [{ type: 'text', text: '' }];
+  }
+
+  // The part of a paragraph's segments between two plain-text offsets.
+  // Alternatives cut in the middle become plain text of their active option.
+  function sliceSegments(segments, from, to) {
+    const out = [];
+    let pos = 0;
+    segments.forEach(seg => {
+      const t = segText(seg);
+      const a = pos;
+      const b = pos + t.length;
+      pos = b;
+      const lo = Math.max(from, a);
+      const hi = Math.min(to, b);
+      if (hi <= lo && !(t.length === 0 && a >= from && a < to)) return;
+      if (lo === a && hi === b) {
+        out.push(clone(seg));
+      } else if (seg.type === 'ghost') {
+        out.push({ type: 'ghost', id: uid('gh'), text: t.slice(lo - a, hi - a) });
+      } else {
+        out.push({ type: 'text', text: t.slice(lo - a, hi - a) });
+      }
+    });
+    return out.filter(seg => seg.type !== 'text' || seg.text);
+  }
+
+  function activeSegments(block) {
+    return block.paraVariants[block.activeParaIndex].segments;
+  }
+
+  // Plain text of the selection, paragraphs separated by blank lines.
+  function modelSelectionText(ms) {
+    const parts = [];
+    for (let i = ms.si; i <= ms.ei; i++) {
+      const text = getBlockPlainText(doc.blocks[i]);
+      const from = i === ms.si ? ms.start.offset : 0;
+      const to = i === ms.ei ? ms.end.offset : text.length;
+      parts.push(text.slice(from, to));
+    }
+    return parts.join('\n\n');
+  }
+
+  // Delete the selected text in the model. Returns the caret position.
+  function deleteModelSelection(ms) {
+    const startBlock = doc.blocks[ms.si];
+    const endBlock = doc.blocks[ms.ei];
+    const endLen = getBlockPlainText(endBlock).length;
+    const before = sliceSegments(activeSegments(startBlock), 0, ms.start.offset);
+    const after = sliceSegments(activeSegments(endBlock), ms.end.offset, endLen);
+    startBlock.paraVariants[startBlock.activeParaIndex].segments = mergeTextSegments(before.concat(after));
+    doc.blocks.splice(ms.si + 1, ms.ei - ms.si);
+    return { blockId: startBlock.id, offset: ms.start.offset };
+  }
+
+  // Insert plain text (may contain blank-line paragraph breaks) at a caret.
+  function insertTextAt(caret, text) {
+    const idx = doc.blocks.findIndex(b => b.id === caret.blockId);
+    const block = doc.blocks[idx];
+    const segs = activeSegments(block);
+    const len = getBlockPlainText(block).length;
+    const before = sliceSegments(segs, 0, caret.offset);
+    const after = sliceSegments(segs, caret.offset, len);
+    const paras = text.replace(/\r\n?/g, '\n').split(/\n{2,}/);
+    if (paras.length === 1) {
+      block.paraVariants[block.activeParaIndex].segments =
+        mergeTextSegments(before.concat([{ type: 'text', text: paras[0] }], after));
+      return { blockId: block.id, offset: caret.offset + paras[0].length };
+    }
+    block.paraVariants[block.activeParaIndex].segments =
+      mergeTextSegments(before.concat([{ type: 'text', text: paras[0] }]));
+    const newBlocks = paras.slice(1).map((p, i, arr) => ({
+      id: uid('b'),
+      isHeading: false,
+      activeParaIndex: 0,
+      paraVariants: [{
+        author: 'human',
+        segments: mergeTextSegments(i === arr.length - 1 ? [{ type: 'text', text: p }].concat(after) : [{ type: 'text', text: p }])
+      }]
+    }));
+    doc.blocks.splice(idx + 1, 0, ...newBlocks);
+    const last = newBlocks[newBlocks.length - 1];
+    return { blockId: last.id, offset: paras[paras.length - 1].length };
+  }
+
+  function commitModelEdit(caret) {
+    persist();
+    renderDocument();
+    if (ui.altSidebarOpen) closeAltSidebar();
+    focusBlockAt(caret.blockId, caret.offset);
+  }
+
+  function editingActive() {
+    return el.canvas.isContentEditable && !ui.markdownMode;
+  }
+
+  el.canvas.addEventListener('keydown', (e) => {
+    if (!editingActive() || e.isComposing) return;
+    const ms = getModelSelection();
+    if (!ms) return;
+
+    // Any edit over a selection goes through the model, so a paragraph element
+    // is never deleted by the browser (and selections can span paragraphs).
+    if (!ms.collapsed) {
+      const printable = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter' || printable) {
+        e.preventDefault();
+        pushUndo();
+        let caret = deleteModelSelection(ms);
+        if (e.key === 'Enter') caret = insertTextAt(caret, '\n\n');
+        else if (printable) caret = insertTextAt(caret, e.key);
+        commitModelEdit(caret);
+      }
+      return;
+    }
+
+    const block = doc.blocks[ms.si];
+    const contentEl = el.canvas.querySelector(`.block-content[data-block-id="${block.id}"]`);
+    if (contentEl) handleBlockKeydown(e, block, contentEl);
+  });
+
+  // Keep a collapsed caret inside a paragraph. Browsers can park it just past a
+  // paragraph (for example after an alternative's dots at the end of a line),
+  // where typed text would land outside the document model.
+  document.addEventListener('selectionchange', () => {
+    if (!editingActive()) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return;
+    const node = sel.anchorNode;
+    if (!node || !el.canvas.contains(node)) return;
+    const elNode = node.nodeType === 1 ? node : node.parentElement;
+    // Caret parked after an alternative's dots: move it to the end of its text.
+    if (node.nodeType === 1 && node.classList.contains('alt-span') && sel.anchorOffset > 1) {
+      const r = document.createRange();
+      r.selectNodeContents(node.querySelector('.alt-text'));
+      r.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return;
+    }
+    if (elNode.closest('.block-content') && !elNode.closest('.alt-dots')) return;
+    const blockEl = elNode.closest('.doc-block');
+    let target = null;
+    let atEnd = true;
+    if (blockEl) {
+      target = blockEl.querySelector('.block-content');
+      const r = document.createRange();
+      r.selectNodeContents(target);
+      atEnd = elNode.closest('.alt-dots') ? true : r.comparePoint(node, sel.anchorOffset) >= 0;
+    } else {
+      const pt = resolvePoint(node, sel.anchorOffset, true);
+      if (pt) {
+        target = el.canvas.querySelector(`.block-content[data-block-id="${pt.blockId}"]`);
+        atEnd = false;
+      }
+    }
+    if (!target) return;
+    if (elNode.closest('.alt-dots')) {
+      // Just after the alternative's text, which is where the caret visually is.
+      const altText = elNode.closest('.alt-span').querySelector('.alt-text');
+      const r = document.createRange();
+      r.selectNodeContents(altText);
+      r.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return;
+    }
+    const r = document.createRange();
+    r.selectNodeContents(target);
+    r.collapse(!atEnd);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  });
+
+  // Native typing inside one paragraph: copy the DOM back into the model.
+  el.canvas.addEventListener('input', () => {
+    if (!editingActive()) return;
+    const els = blockContentEls();
+    // If the browser changed paragraph structure anyway, rebuild from the model.
+    const strayText = [...el.canvas.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
+    if (els.length !== doc.blocks.length || strayText) {
+      renderDocument();
+      return;
+    }
+    const ms = getModelSelection();
+    if (ms) {
+      for (let i = ms.si; i <= ms.ei; i++) {
+        const ce = els[i];
+        if (ce) syncBlockFromDom(ce.dataset.blockId, ce);
+      }
+    } else {
+      els.forEach(ce => syncBlockFromDom(ce.dataset.blockId, ce));
+    }
+  });
+
+  el.canvas.addEventListener('paste', (e) => {
+    if (!editingActive()) return;
+    e.preventDefault();
+    const text = e.clipboardData?.getData('text/plain') || '';
+    const ms = getModelSelection();
+    if (!ms || !text) return;
+    pushUndo();
+    let caret = ms.collapsed ? { blockId: ms.start.blockId, offset: ms.start.offset } : deleteModelSelection(ms);
+    caret = insertTextAt(caret, text);
+    commitModelEdit(caret);
+  });
+
+  function copySelection(e) {
+    const ms = getModelSelection();
+    if (!ms || ms.collapsed) return null;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', modelSelectionText(ms));
+    return ms;
+  }
+
+  el.canvas.addEventListener('copy', (e) => {
+    if (!editingActive()) return;
+    copySelection(e);
+  });
+
+  el.canvas.addEventListener('cut', (e) => {
+    if (!editingActive()) return;
+    const ms = copySelection(e);
+    if (!ms) return;
+    pushUndo();
+    commitModelEdit(deleteModelSelection(ms));
+  });
+
+  // Dragging selected text around would move DOM nodes behind the model's back.
+  el.canvas.addEventListener('dragstart', (e) => {
+    if (e.target.closest && e.target.closest('.stash-item')) return;
+    if (editingActive() && !e.dataTransfer.types.includes('text/x-writeon-stash')) e.preventDefault();
+  });
+  el.canvas.addEventListener('drop', (e) => {
+    if (editingActive() && !e.dataTransfer.types.includes('text/x-writeon-stash')) e.preventDefault();
+  });
 
   function getSelectionInBlock() {
     const sel = window.getSelection();
@@ -1548,54 +1897,54 @@
     renderDocument();
   }
 
-  // ---- Right Overflow Sidebar ----
-  function setOverflowOpen(open) {
-    ui.overflowOpen = open;
-    el.overflowSidebar.classList.toggle('open', open);
-    el.overflowBtn.classList.toggle('active', open);
-    if (open) renderOverflow();
+  // ---- Right Stash Sidebar ----
+  function setStashOpen(open) {
+    ui.stashOpen = open;
+    el.stashSidebar.classList.toggle('open', open);
+    el.stashBtn.classList.toggle('active', open);
+    if (open) renderStash();
   }
 
-  function renderOverflow() {
-    el.overflowList.innerHTML = '';
-    doc.overflow.forEach((item) => {
+  function renderStash() {
+    el.stashList.innerHTML = '';
+    doc.stash.forEach((item) => {
       const card = document.createElement('div');
-      card.className = 'overflow-item';
+      card.className = 'stash-item';
       card.draggable = true;
-      card.dataset.overflowId = item.id;
+      card.dataset.stashId = item.id;
 
       card.addEventListener('dragstart', (e) => {
         card.classList.add('dragging');
-        e.dataTransfer.setData('text/x-writeon-overflow', item.id);
+        e.dataTransfer.setData('text/x-writeon-stash', item.id);
         e.dataTransfer.effectAllowed = 'copyMove';
       });
       card.addEventListener('dragend', () => card.classList.remove('dragging'));
 
       const actions = document.createElement('div');
-      actions.className = 'overflow-item-actions';
+      actions.className = 'stash-item-actions';
 
       const useBtn = document.createElement('button');
-      useBtn.className = 'overflow-mini-btn';
+      useBtn.className = 'stash-mini-btn';
       useBtn.textContent = '↵';
       useBtn.title = 'Insert into page (Ctrl+Enter)';
-      useBtn.addEventListener('click', () => insertOverflowAt(item.id, doc.blocks.length));
+      useBtn.addEventListener('click', () => insertStashAt(item.id, doc.blocks.length));
 
       const delBtn = document.createElement('button');
-      delBtn.className = 'overflow-mini-btn del';
+      delBtn.className = 'stash-mini-btn del';
       delBtn.textContent = '×';
-      delBtn.title = 'Remove from Overflow';
+      delBtn.title = 'Remove from Stash';
       delBtn.addEventListener('click', () => {
         pushUndo();
-        doc.overflow = doc.overflow.filter(o => o.id !== item.id);
+        doc.stash = doc.stash.filter(o => o.id !== item.id);
         persist();
-        renderOverflow();
+        renderStash();
       });
 
       actions.appendChild(useBtn);
       actions.appendChild(delBtn);
 
       const editor = document.createElement('div');
-      editor.className = 'overflow-item-editor';
+      editor.className = 'stash-item-editor';
       editor.contentEditable = 'true';
       editor.spellcheck = false;
       editor.textContent = item.text;
@@ -1606,26 +1955,26 @@
       editor.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
-          insertOverflowAt(item.id, doc.blocks.length);
+          insertStashAt(item.id, doc.blocks.length);
         }
       });
 
       card.appendChild(actions);
       card.appendChild(editor);
-      el.overflowList.appendChild(card);
+      el.stashList.appendChild(card);
     });
   }
 
-  function stashSelectionInOverflow(target) {
+  function stashSelection(target) {
     if (!target || target.startOffset >= target.endOffset) {
-      setOverflowOpen(!ui.overflowOpen);
+      setStashOpen(!ui.stashOpen);
       return;
     }
     const text = target.text.trim();
     if (!text) return;
 
     pushUndo();
-    doc.overflow.unshift({ id: uid('ov'), text });
+    doc.stash.unshift({ id: uid('ov'), text });
     // Remove stashed text from the document
     const block = doc.blocks.find(b => b.id === target.blockId);
     if (block) {
@@ -1643,13 +1992,13 @@
     Sound.click();
     persist();
     if (!ui.chromeOn) setChrome(true);
-    setOverflowOpen(true);
+    setStashOpen(true);
     renderDocument();
-    showToast('Stashed in Overflow');
+    showToast('Stashed');
   }
 
-  function insertOverflowAt(overflowId, blockIndex) {
-    const item = doc.overflow.find(o => o.id === overflowId);
+  function insertStashAt(stashId, blockIndex) {
+    const item = doc.stash.find(o => o.id === stashId);
     if (!item) return;
     pushUndo();
     doc.blocks.splice(blockIndex, 0, {
@@ -1658,12 +2007,12 @@
       activeParaIndex: 0,
       paraVariants: [{ author: 'human', segments: [{ type: 'text', text: item.text }] }]
     });
-    doc.overflow = doc.overflow.filter(o => o.id !== overflowId);
+    doc.stash = doc.stash.filter(o => o.id !== stashId);
     Sound.click();
     persist();
-    renderOverflow();
+    renderStash();
     renderDocument();
-    showToast('Moved from Overflow into page');
+    showToast('Moved from Stash into page');
   }
 
   // ---- The Lab (Diagnostics & Trim Preview) ----
@@ -1818,7 +2167,7 @@
     el.body.classList.toggle('chrome-off', !on);
     if (!on) {
       closeAltSidebar();
-      setOverflowOpen(false);
+      setStashOpen(false);
       setLabOpen(false);
     }
   }
@@ -1888,61 +2237,6 @@
     const md = docToCleanMarkdown();
     downloadFile(`${titleSlug}.md`, md, 'text/markdown');
     showToast(`Exported ${titleSlug}.md`);
-  }
-
-  function openXModal() {
-    const clean = doc.blocks
-      .map(b => getBlockPlainText(b, { excludeGhosts: true }))
-      .filter(Boolean)
-      .join('\n\n');
-    el.xPreviewText.value = clean;
-    el.xCharCount.textContent = `${clean.length} chars`;
-    el.xModal.classList.remove('hidden');
-  }
-
-  // ---- Runaway LinkedIn Button Easter Egg ----
-  function shatterLinkedinButton() {
-    const btn = el.postLinkedinBtn;
-    const rect = btn.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    Sound.pop();
-
-    for (let i = 0; i < 18; i++) {
-      const p = document.createElement('span');
-      p.className = 'shatter-particle';
-      p.style.left = `${cx}px`;
-      p.style.top = `${cy}px`;
-      document.body.appendChild(p);
-      const angle = (Math.PI * 2 * i) / 18 + (Math.random() - 0.5) * 0.4;
-      const dist = 28 + Math.random() * 54;
-      const dx = Math.cos(angle) * dist;
-      const dy = Math.sin(angle) * dist - 14;
-      p.animate(
-        [
-          { transform: 'translate(0, 0) scale(1)', opacity: 1 },
-          { transform: `translate(${dx}px, ${dy}px) rotate(${Math.random() * 360}deg) scale(0.2)`, opacity: 0 }
-        ],
-        { duration: 480 + Math.random() * 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-      ).onfinish = () => p.remove();
-    }
-
-    btn.style.opacity = '0';
-    btn.style.pointerEvents = 'none';
-    setTimeout(() => btn.classList.add('hidden'), 200);
-    showToast("Can't post to LinkedIn — built-in safety feature.");
-  }
-
-  function dodgeLinkedin() {
-    ui.linkedinDodges++;
-    if (ui.linkedinDodges >= 4) {
-      shatterLinkedinButton();
-      return;
-    }
-    Sound.click();
-    const dx = (Math.random() > 0.5 ? 1 : -1) * (42 + Math.random() * 56);
-    const dy = -(24 + Math.random() * 64);
-    el.postLinkedinBtn.style.transform = `translate(${dx}px, ${dy}px) rotate(${(Math.random() - 0.5) * 28}deg)`;
   }
 
   // ---- Context Menu ----
@@ -2040,19 +2334,19 @@
     triggerAiAlternatives(ui.altTarget);
   });
 
-  // Overflow events
-  el.overflowBtn.addEventListener('click', () => {
+  // Stash events
+  el.stashBtn.addEventListener('click', () => {
     Sound.click();
-    setOverflowOpen(!ui.overflowOpen);
+    setStashOpen(!ui.stashOpen);
   });
 
-  el.overflowAddBtn.addEventListener('click', () => {
+  el.stashAddBtn.addEventListener('click', () => {
     pushUndo();
     const item = { id: uid('ov'), text: '' };
-    doc.overflow.unshift(item);
+    doc.stash.unshift(item);
     persist();
-    renderOverflow();
-    const first = el.overflowList.querySelector('.overflow-item-editor');
+    renderStash();
+    const first = el.stashList.querySelector('.stash-item-editor');
     if (first) first.focus();
   });
 
@@ -2163,12 +2457,6 @@
 
   el.saveBtn.addEventListener('click', saveToFileNow);
   el.openBtn.addEventListener('click', openFileModal);
-  el.postXBtn.addEventListener('click', openXModal);
-  el.postLinkedinBtn.addEventListener('mouseenter', dodgeLinkedin);
-  el.postLinkedinBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    shatterLinkedinButton();
-  });
 
   // File modal actions
   // ---- Documents modal ----
@@ -2242,7 +2530,7 @@
     el.fileModal.classList.add('hidden');
     const title = el.canvas.querySelector('.block-content');
     if (title) {
-      title.focus();
+      el.canvas.focus({ preventScroll: true });
       const range = document.createRange();
       range.selectNodeContents(title);
       const sel = window.getSelection();
@@ -2280,7 +2568,7 @@
         if (file.name.endsWith('.json')) {
           const parsed = JSON.parse(text);
           if (!parsed || !Array.isArray(parsed.blocks)) throw new Error('not a Write_On file');
-          imported = parsed;
+          imported = normalizeDoc(parsed);
         } else {
           imported = parseDocFile(text);
         }
@@ -2303,15 +2591,6 @@
     };
     reader.readAsText(file);
     el.fileInput.value = '';
-  });
-
-  // X modal actions
-  document.getElementById('x-copy-btn').addEventListener('click', () => {
-    navigator.clipboard.writeText(el.xPreviewText.value).then(() => showToast('Copied clean text to clipboard'));
-  });
-  document.getElementById('x-open-intent-btn').addEventListener('click', () => {
-    const txt = el.xPreviewText.value.slice(0, 280);
-    window.open(`https://x.com/intent/tweet?text=${encodeURIComponent(txt)}`, '_blank', 'noopener');
   });
 
   // Modal close handlers
@@ -2374,7 +2653,7 @@
     } else if (action === 'ghost') {
       ghostSelection(target);
     } else if (action === 'stash') {
-      stashSelectionInOverflow(target);
+      stashSelection(target);
     }
   });
 
@@ -2404,6 +2683,20 @@
         cycleParaAlt(ui.hoveredParaBlockId, delta);
         return;
       }
+    }
+
+    // Select the whole document (not the whole page) unless typing in a field.
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && !inInput &&
+        !ui.markdownMode && el.canvas.isContentEditable &&
+        !(document.activeElement?.isContentEditable && !el.canvas.contains(document.activeElement))) {
+      e.preventDefault();
+      el.canvas.focus({ preventScroll: true });
+      const r = document.createRange();
+      r.selectNodeContents(el.canvas);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return;
     }
 
     // New document: Ctrl+Alt+N (Cmd+Option+N on Mac). Ctrl/Cmd+N and
@@ -2459,10 +2752,10 @@
       e.preventDefault();
       const sel = getSelectionInBlock();
       if (sel && sel.startOffset < sel.endOffset) {
-        stashSelectionInOverflow(sel);
+        stashSelection(sel);
       } else {
         if (!ui.chromeOn) setChrome(true);
-        setOverflowOpen(!ui.overflowOpen);
+        setStashOpen(!ui.stashOpen);
       }
       return;
     }
@@ -2506,8 +2799,9 @@
 
   function renderAll() {
     renderDocument();
+    updateSaveState();
     if (ui.altSidebarOpen) renderAltSidebar();
-    if (ui.overflowOpen) renderOverflow();
+    if (ui.stashOpen) renderStash();
   }
 
   // Initial render (starts clean with chrome-off, click word count top-left to turn on),
