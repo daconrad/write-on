@@ -1190,6 +1190,56 @@ body.annotations-on .alt-span .alt-dots {
   color: var(--text-heading);
 }
 
+.doc-list {
+  list-style: none;
+  margin-top: 14px;
+  max-height: 260px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.doc-list:empty {
+  display: none;
+}
+
+.doc-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.doc-list-item:hover {
+  background: var(--surface-hover);
+}
+
+.doc-list-item.current {
+  border-left: 2px solid var(--accent);
+}
+
+.doc-list-title {
+  font-size: 12.5px;
+  color: var(--text-heading);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-list-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.doc-folder {
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
 .x-preview-text {
   width: 100%;
   height: 190px;

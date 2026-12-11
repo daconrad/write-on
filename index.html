@@ -194,14 +194,14 @@
   <!-- Bottom Bar -->
   <footer class="bottom-bar chrome-el">
     <div class="bottom-left">
-      <button id="save-btn" class="bottom-icon-btn" title="Save document (Ctrl+S)">
+      <button id="save-btn" class="bottom-icon-btn" title="Save to .md file now (Ctrl+S)">
         <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
           <path d="M3.5 2.5H12.5L15.5 5.5V14.5C15.5 15.05 15.05 15.5 14.5 15.5H3.5C2.95 15.5 2.5 15.05 2.5 14.5V3.5C2.5 2.95 2.95 2.5 3.5 2.5Z" stroke="currentColor" stroke-width="1.3" />
           <path d="M5.5 2.5V6.5H11.5V2.5" stroke="currentColor" stroke-width="1.3" />
           <rect x="5.5" y="10" width="7" height="5.5" stroke="currentColor" stroke-width="1.3" />
         </svg>
       </button>
-      <button id="open-btn" class="bottom-icon-btn" title="Open / New / Reset sample">
+      <button id="open-btn" class="bottom-icon-btn" title="Documents: open or create">
         <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
           <path d="M2.5 5C2.5 4.45 2.95 4 3.5 4H7.2L8.7 5.5H14.5C15.05 5.5 15.5 5.95 15.5 6.5V13.5C15.5 14.05 15.05 14.5 14.5 14.5H3.5C2.95 14.5 2.5 14.05 2.5 13.5V5Z" stroke="currentColor" stroke-width="1.3" />
         </svg>
@@ -254,12 +254,14 @@
       </div>
       <div class="modal-body">
         <div class="modal-actions-grid">
-          <button id="doc-new-btn" class="modal-btn">New blank page</button>
-          <button id="doc-sample-btn" class="modal-btn">Load Jason Fried's sample essay</button>
-          <button id="doc-import-btn" class="modal-btn">Open .writeon.json or .md file...</button>
+          <button id="doc-new-btn" class="modal-btn primary">New document</button>
+          <button id="doc-sample-btn" class="modal-btn">New copy of Jason Fried's sample essay</button>
+          <button id="doc-import-btn" class="modal-btn">Import .md or .writeon.json file...</button>
           <button id="doc-export-md-btn" class="modal-btn">Export clean Markdown (.md)</button>
           <button id="doc-export-json-btn" class="modal-btn">Save full Write_On file (.writeon.json)</button>
         </div>
+        <ul id="doc-list" class="doc-list"></ul>
+        <div id="doc-folder" class="doc-folder"></div>
         <input id="file-input" type="file" accept=".json,.writeon.json,.md,.txt" class="hidden" />
       </div>
     </div>
@@ -302,7 +304,7 @@
           <div class="shortcut-row"><span>Ghost / Revive selection</span><kbd>Ctrl+G</kbd></div>
           <div class="shortcut-row"><span>Toggle / Stash in Overflow</span><kbd>Ctrl+Shift+O</kbd></div>
           <div class="shortcut-row"><span>Open The Lab</span><kbd>Ctrl+L</kbd></div>
-          <div class="shortcut-row"><span>Save .writeon.json</span><kbd>Ctrl+S</kbd></div>
+          <div class="shortcut-row"><span>Save now (documents also autosave)</span><kbd>Ctrl+S</kbd></div>
           <div class="shortcut-row"><span>Undo / Redo</span><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></div>
           <div class="shortcut-row"><span>Close panel / popover</span><kbd>Esc</kbd></div>
         </div>
