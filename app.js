@@ -171,7 +171,9 @@
   const SAVE_DELAY_MS = 700;
 
   const store = {
-    available: false, // true once server.py answered
+    backend: null, // serverBackend or a folder backend (see below)
+    pendingHandle: null, // remembered folder that needs a click to re-grant access
+    available: false, // true once a backend can save
     name: null, // current file name, e.g. "my-essay.md"
     folder: '',
     dirty: false,
@@ -262,6 +264,125 @@
     return data;
   }
 
+  // Two interchangeable backends with the same shape:
+  //   list() -> [{ name, title, modified (seconds), size }], newest first
+  //   read(name) -> text
+  //   create(title, content) -> { name }
+  //   write(name, content, renameTo?) -> { name }
+  //
+  // serverBackend: server.py writes to its documents folder (local use).
+  // folderBackend: the browser's File System Access API writes straight into a
+  // folder the user picks (static hosting such as Vercel; Chrome/Edge only).
+  const serverBackend = {
+    kind: 'server',
+    async list() {
+      const data = await api('GET', '/api/docs');
+      store.folder = data.folder || '';
+      return data.docs || [];
+    },
+    async read(name) {
+      return (await api('GET', `/api/docs/${encodeURIComponent(name)}`)).content;
+    },
+    create(title, content) {
+      return api('POST', '/api/docs', { title, content });
+    },
+    write(name, content, renameTo) {
+      const payload = { content };
+      if (renameTo) payload.rename_to = renameTo;
+      return api('PUT', `/api/docs/${encodeURIComponent(name)}`, payload);
+    }
+  };
+
+  const SAFE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,150}\.md$/;
+
+  function titleFromText(text) {
+    for (const line of text.split('\n')) {
+      const t = line.trim();
+      if (!t || t.startsWith('<!--')) continue;
+      return t.replace(/^#+/, '').trim() || null;
+    }
+    return null;
+  }
+
+  function makeFolderBackend(dir) {
+    async function exists(name) {
+      try {
+        await dir.getFileHandle(name);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    async function uniqueName(base, exclude) {
+      let candidate = `${base}.md`;
+      let n = 2;
+      while (candidate !== exclude && (await exists(candidate))) candidate = `${base}-${n++}.md`;
+      return candidate;
+    }
+    async function writeFile(name, content) {
+      const fh = await dir.getFileHandle(name, { create: true });
+      const w = await fh.createWritable();
+      await w.write(content);
+      await w.close();
+    }
+    return {
+      kind: 'folder',
+      async list() {
+        store.folder = dir.name;
+        const docs = [];
+        for await (const entry of dir.values()) {
+          if (entry.kind !== 'file' || !SAFE_NAME_RE.test(entry.name)) continue;
+          const file = await entry.getFile();
+          const text = await file.text();
+          docs.push({
+            name: entry.name,
+            title: titleFromText(text) || entry.name.slice(0, -3),
+            modified: file.lastModified / 1000,
+            size: file.size
+          });
+        }
+        return docs.sort((x, y) => y.modified - x.modified);
+      },
+      async read(name) {
+        return (await (await dir.getFileHandle(name)).getFile()).text();
+      },
+      async create(title, content) {
+        const name = await uniqueName(slugify(title));
+        await writeFile(name, content);
+        return { name };
+      },
+      async write(name, content, renameTo) {
+        const target = renameTo ? await uniqueName(slugify(renameTo), name) : name;
+        await writeFile(target, content);
+        if (target !== name) {
+          try { await dir.removeEntry(name); } catch (_) {}
+        }
+        return { name: target };
+      }
+    };
+  }
+
+  // The picked folder's handle (not any document) is remembered in IndexedDB so
+  // the app can reopen the same folder next visit. Documents live only on disk.
+  const HANDLE_DB = 'write-on-folder';
+  function idb(mode, fn) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open(HANDLE_DB, 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('handles');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction('handles', mode);
+        const req = fn(tx.objectStore('handles'));
+        tx.oncomplete = () => resolve(req.result);
+        tx.onerror = () => reject(tx.error);
+      };
+    });
+  }
+  const loadSavedFolder = () => idb('readonly', s => s.get('docs-folder')).catch(() => null);
+  const rememberFolder = handle => idb('readwrite', s => s.put(handle, 'docs-folder')).catch(() => {});
+
+  const folderPickerSupported = typeof window.showDirectoryPicker === 'function';
+
   function persist() {
     store.dirty = true;
     if (!store.available || !store.name) return;
@@ -275,14 +396,11 @@
     store.saveChain = store.saveChain.then(async () => {
       if (!store.available || !store.name || !store.dirty) return;
       store.dirty = false;
-      const payload = { content: serializeDoc() };
       // Name files after their title while they still carry a placeholder name.
       const title = getDocTitle();
-      if (/^untitled(-\d+)?\.md$/.test(store.name) && slugify(title) !== 'untitled') {
-        payload.rename_to = title;
-      }
+      const renameTo = /^untitled(-\d+)?\.md$/.test(store.name) && slugify(title) !== 'untitled' ? title : null;
       try {
-        const info = await api('PUT', `/api/docs/${encodeURIComponent(store.name)}`, payload);
+        const info = await store.backend.write(store.name, serializeDoc(), renameTo);
         store.name = info.name;
       } catch (err) {
         store.dirty = true;
@@ -305,15 +423,21 @@
     }
   }
 
+  function notSavingMessage() {
+    return folderPickerSupported
+      ? 'Not saving yet: open Documents and choose a folder for your .md files'
+      : 'Not saving: run server.py, or use Chrome or Edge to save to a folder';
+  }
+
   async function createDocument(sourceDoc, { toastMsg } = {}) {
     if (!store.available) {
-      showToast('Start server.py to save documents as .md files');
+      showToast(notSavingMessage());
       return false;
     }
     await saveNow();
     const newDoc = clone(sourceDoc);
     try {
-      const info = await api('POST', '/api/docs', { title: getDocTitle(newDoc), content: serializeDoc(newDoc) });
+      const info = await store.backend.create(getDocTitle(newDoc), serializeDoc(newDoc));
       doc = newDoc;
       store.name = info.name;
       store.dirty = false;
@@ -330,9 +454,9 @@
   async function openDocument(name) {
     await saveNow();
     try {
-      const data = await api('GET', `/api/docs/${encodeURIComponent(name)}`);
-      doc = parseDocFile(data.content);
-      store.name = data.name;
+      const text = await store.backend.read(name);
+      doc = parseDocFile(text);
+      store.name = name;
       store.dirty = false;
       resetEditorState();
       renderAll();
@@ -343,42 +467,102 @@
     }
   }
 
-  async function listDocuments() {
-    const data = await api('GET', '/api/docs');
-    store.folder = data.folder || '';
-    return data.docs || [];
+  function listDocuments() {
+    return store.backend.list();
   }
 
-  async function bootStore() {
-    let docs;
-    try {
-      docs = await listDocuments();
-      store.available = true;
-    } catch (_) {
-      store.available = false;
-      doc = clone(window.WRITE_ON_SAMPLE_DOC);
-      renderAll();
-      showToast('Not saving: run server.py to keep documents as .md files');
-      return;
-    }
-    if (docs.length) {
+  // Switch to a backend and open its newest document. Unsaved work typed before
+  // a folder was chosen becomes a new document instead of being thrown away.
+  async function useBackend(backend) {
+    const keepCurrent = store.dirty && !store.available;
+    store.backend = backend;
+    store.available = true;
+    store.name = null;
+    const docs = await listDocuments();
+    if (keepCurrent) {
+      store.dirty = false;
+      await createDocument(doc, { toastMsg: `Saved your draft to ${store.folder}` });
+    } else if (docs.length) {
       await openDocument(docs[0].name);
     } else {
       await createDocument(window.WRITE_ON_SAMPLE_DOC, { toastMsg: 'Created your first document from the sample essay' });
     }
   }
 
-  // Flush unsaved edits when the tab closes.
+  // Called from a click (browsers only show permission prompts on user gestures).
+  async function chooseFolder({ reconnect = false } = {}) {
+    try {
+      let handle = reconnect ? store.pendingHandle : null;
+      if (handle) {
+        if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') return false;
+      } else {
+        handle = await window.showDirectoryPicker({ id: 'write-on-docs', mode: 'readwrite' });
+      }
+      await saveNow();
+      store.pendingHandle = null;
+      await rememberFolder(handle);
+      await useBackend(makeFolderBackend(handle));
+      return true;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return false;
+      showToast(`Could not use that folder: ${err.message}`);
+      return false;
+    }
+  }
+
+  async function bootStore() {
+    // 1. Local server.py (writes to its documents folder).
+    try {
+      await serverBackend.list();
+      await useBackend(serverBackend);
+      return;
+    } catch (_) {}
+
+    // 2. A folder picked in this browser before, if it still has permission.
+    if (folderPickerSupported) {
+      const handle = await loadSavedFolder();
+      if (handle) {
+        let perm = 'prompt';
+        try { perm = await handle.queryPermission({ mode: 'readwrite' }); } catch (_) {}
+        if (perm === 'granted') {
+          try {
+            await useBackend(makeFolderBackend(handle));
+            return;
+          } catch (_) {}
+        } else {
+          store.pendingHandle = handle; // needs a click to re-grant access
+        }
+      }
+    }
+
+    // 3. Nothing to save to yet: show the sample in memory until a folder is chosen.
+    store.available = false;
+    doc = clone(window.WRITE_ON_SAMPLE_DOC);
+    store.dirty = false;
+    renderAll();
+    showToast(store.pendingHandle
+      ? `Open Documents and reconnect “${store.pendingHandle.name}” to keep saving`
+      : notSavingMessage());
+  }
+
+  // Flush unsaved edits when the tab is hidden or closed.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && store.dirty) saveNow();
+  });
   window.addEventListener('beforeunload', () => {
     if (!store.available || !store.name || !store.dirty) return;
     clearTimeout(store.saveTimer);
+    if (store.backend.kind !== 'server') {
+      saveNow();
+      return;
+    }
     try {
       fetch(`/api/docs/${encodeURIComponent(store.name)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: serializeDoc() }),
         keepalive: true
-      });
+      }).catch(() => {});
     } catch (_) {}
   });
 
@@ -456,6 +640,7 @@
     openBtn: document.getElementById('open-btn'),
     docList: document.getElementById('doc-list'),
     docFolder: document.getElementById('doc-folder'),
+    docFolderBtn: document.getElementById('doc-folder-btn'),
     postXBtn: document.getElementById('post-x-btn'),
     postLinkedinBtn: document.getElementById('post-linkedin-btn'),
     ctxMenu: document.getElementById('context-menu'),
@@ -1964,7 +2149,7 @@
   // Bottom-left actions
   async function saveToFileNow() {
     if (!store.available || !store.name) {
-      showToast('Not saving: run server.py to keep documents as .md files');
+      showToast(notSavingMessage());
       return;
     }
     store.dirty = true;
@@ -1994,8 +2179,17 @@
   async function renderDocList() {
     const list = el.docList;
     list.innerHTML = '';
+    // The folder button appears whenever we are not on server.py and the browser can pick folders.
+    const usingServer = store.available && store.backend.kind === 'server';
+    el.docFolderBtn.classList.toggle('hidden', usingServer || !folderPickerSupported);
+    el.docFolderBtn.textContent = store.pendingHandle && !store.available
+      ? `Reconnect folder “${store.pendingHandle.name}”`
+      : store.available ? 'Change documents folder...' : 'Choose a folder for your documents...';
+    el.docFolderBtn.classList.toggle('primary', !store.available);
     if (!store.available) {
-      el.docFolder.textContent = 'Not saving. Run python3 server.py to keep documents as .md files.';
+      el.docFolder.textContent = folderPickerSupported
+        ? 'Not saving yet. Choose a folder and each document is saved there as a .md file.'
+        : 'Not saving. Run python3 server.py, or open this page in Chrome or Edge to save to a folder.';
       return;
     }
     let docs = [];
@@ -2006,7 +2200,9 @@
       el.docFolder.textContent = `Could not list documents: ${err.message}`;
       return;
     }
-    el.docFolder.textContent = `Saved as .md files in ${store.folder}`;
+    el.docFolder.textContent = usingServer
+      ? `Saved as .md files in ${store.folder}`
+      : `Saved as .md files in the folder “${store.folder}”`;
     docs.forEach(info => {
       const li = document.createElement('li');
       li.className = 'doc-list-item' + (info.name === store.name ? ' current' : '');
@@ -2024,6 +2220,12 @@
       list.appendChild(li);
     });
   }
+
+  el.docFolderBtn.addEventListener('click', async () => {
+    const reconnect = !!store.pendingHandle && !store.available;
+    if (await chooseFolder({ reconnect })) el.fileModal.classList.add('hidden');
+    else renderDocList();
+  });
 
   function openFileModal() {
     el.fileModal.classList.remove('hidden');
@@ -2082,7 +2284,7 @@
         resetEditorState();
         el.fileModal.classList.add('hidden');
         renderAll();
-        showToast(`Opened ${file.name} (not saved: run server.py)`);
+        showToast(`Opened ${file.name} (not saved yet: choose a folder in Documents)`);
       }
     };
     reader.readAsText(file);
