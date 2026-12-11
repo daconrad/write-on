@@ -371,10 +371,14 @@
       open.onupgradeneeded = () => open.result.createObjectStore('handles');
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
-        const tx = open.result.transaction('handles', mode);
-        const req = fn(tx.objectStore('handles'));
-        tx.oncomplete = () => resolve(req.result);
-        tx.onerror = () => reject(tx.error);
+        try {
+          const tx = open.result.transaction('handles', mode);
+          const req = fn(tx.objectStore('handles'));
+          tx.oncomplete = () => resolve(req.result);
+          tx.onerror = () => reject(tx.error);
+        } catch (err) {
+          reject(err);
+        }
       };
     });
   }

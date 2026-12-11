@@ -31,6 +31,8 @@ FILES_TO_ZIP = [
     "sample_doc.js",
     "server.py",
     "README.md",
+    "fonts/fonts.css",
+    "fonts/OFL.txt",
 ]
 
 MAX_BODY_BYTES = 10 * 1024 * 1024
@@ -136,7 +138,11 @@ def make_handler(directory, docs_dir):
       if self.path.split("?")[0] == "/write_on.zip":
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-          for fname in FILES_TO_ZIP:
+          fonts_dir = os.path.join(directory, "fonts")
+          font_files = sorted(
+              os.path.join("fonts", f) for f in os.listdir(fonts_dir) if f.endswith(".woff2")
+          ) if os.path.isdir(fonts_dir) else []
+          for fname in FILES_TO_ZIP + font_files:
             fpath = os.path.join(directory, fname)
             if os.path.isfile(fpath):
               zf.write(fpath, arcname=os.path.join("write_on", fname))
@@ -226,7 +232,11 @@ def make_handler(directory, docs_dir):
 def main():
   parser = argparse.ArgumentParser(description="Serve Write_On locally")
   parser.add_argument("--port", type=int, default=8091)
-  parser.add_argument("--host", default="0.0.0.0")
+  parser.add_argument(
+      "--host",
+      default="127.0.0.1",
+      help="Address to listen on (default 127.0.0.1, this computer only; use 0.0.0.0 to share on your network)",
+  )
   parser.add_argument(
       "--docs-dir",
       default=None,

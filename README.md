@@ -29,6 +29,15 @@ Then open http://localhost:8091. Documents are saved to `./documents/` next to `
 python3 server.py --docs-dir ~/Documents/Write_On
 ```
 
+### Fully offline
+
+Write_On makes no network requests. Fonts are bundled in `fonts/`, and the AI suggestions, Lab diagnostics and trims all run in the browser (`ai_engine.js`), so they keep working with no connection. The only things that reach the internet are links you click yourself, such as **Post to X**.
+
+To run it offline from a copy on your computer, download the repository (or **Code → Download ZIP** on GitHub), then either:
+
+- **Open `index.html` directly** in Chrome or Edge. Open the Documents menu, choose a folder, and your `.md` files are read from and saved to that folder.
+- **Run `python3 server.py`** and open http://localhost:8091 in any browser. Documents are saved in `./documents/`. The server only listens on this computer unless you pass `--host 0.0.0.0`.
+
 ### On static hosting (Vercel)
 
 Without `server.py` (for example on the Vercel deployment), open the Documents menu and choose a folder on your computer. Write_On saves each document there as a `.md` file using the browser's File System Access API, which works in Chrome and Edge. The browser remembers which folder you picked; on a later visit it may ask you to click **Reconnect folder** to grant access again. Anything you type before choosing a folder becomes your first saved document.
