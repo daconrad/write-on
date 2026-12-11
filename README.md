@@ -14,7 +14,7 @@ A web recreation of Jason Fried's personal writing app **Write_On** (from [x.com
 - **The Lab (`LAB` / `Ctrl+L`)**:
   - 6 diagnostics (typos/punctuation, weakest sentences, long sentences, convoluted sentences, tone mismatches, hedges & filler).
   - Non-destructive **Trim Preview** (`Slight trim ~10%`, `Tighten more ~20%`, `Even sharper ~30%`, `Cut in half ~50%`) that dims suggested cuts in place, lets you click any faded span to keep it, walk through cuts one by one, or commit them with Undo support.
-- **Documents as `.md` files**: Create as many documents as you like from the Documents menu (folder icon, bottom left). Each one is a Markdown file in a folder on disk (via `server.py` locally, or a folder you pick in the browser on static hosting), autosaved as you type, so your writing persists across sessions and opens in any other editor. The app reopens your most recently edited document on load.
+- **Documents as `.md` files**: Create as many documents as you like from the Documents menu (folder icon, bottom left) or with `Ctrl+Alt+N` (`⌘⌥N` on Mac). Each one is a Markdown file in a folder on disk (via `server.py` locally, or a folder you pick in the browser on static hosting), autosaved as you type, so your writing persists across sessions and opens in any other editor. The app reopens your most recently edited document on load.
 - **Save / Open / Markdown (`M↓`) / Post to X** — plus the runaway LinkedIn button that dodges your cursor and shatters away.
 
 ## Running locally
