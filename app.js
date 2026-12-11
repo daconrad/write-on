@@ -1,7 +1,6 @@
 (function () {
   'use strict';
 
-  const STORAGE_KEY = 'write_on_doc_v1';
   const BOT_SVG = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none">
     <rect x="2.5" y="4.5" width="11" height="8.5" rx="2" stroke="currentColor" stroke-width="1.4"/>
     <path d="M8 2V4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
@@ -135,7 +134,8 @@
   }
 
   // ---- Application State ----
-  let doc = loadInitialDoc();
+  // Placeholder until the document store boots and opens a .md file.
+  let doc = clone(window.WRITE_ON_BLANK_DOC);
   let undoStack = [];
   let redoStack = [];
 
@@ -161,24 +161,226 @@
     linkedinDodges: 0
   };
 
-  function loadInitialDoc() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
-          return parsed;
+  // ---- Document Store (.md files on disk via server.py) ----
+  // Each document is a Markdown file. The readable body holds the text with the
+  // active alternatives applied (ghosted passages left out). Alternatives, ghosts
+  // and Overflow ride along in a trailing HTML comment, which Markdown renderers
+  // hide. If the body is edited outside Write_On, the edited body wins.
+  const META_OPEN = '<!-- write-on';
+  const META_CLOSE = '-->';
+  const SAVE_DELAY_MS = 700;
+
+  const store = {
+    available: false, // true once server.py answered
+    name: null, // current file name, e.g. "my-essay.md"
+    folder: '',
+    dirty: false,
+    saveTimer: null,
+    saveChain: Promise.resolve()
+  };
+
+  function hashString(str) {
+    let h = 5381;
+    for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+    return h.toString(16);
+  }
+
+  function getDocTitle(d = doc) {
+    return (getBlockPlainText(d.blocks[0] || { paraVariants: [] }, { excludeGhosts: true }) || '').trim() || 'Untitled';
+  }
+
+  function slugify(text) {
+    return (text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'untitled';
+  }
+
+  function docToCleanMarkdown(d = doc) {
+    return d.blocks
+      .map(b => (b.isHeading ? '# ' : '') + getBlockPlainText(b, { excludeGhosts: true }))
+      .join('\n\n');
+  }
+
+  function markdownToDoc(text) {
+    const paras = text.trim().split(/\n{2,}/).filter(p => p.trim());
+    if (!paras.length) paras.push('');
+    return {
+      version: 1,
+      blocks: paras.map((p, idx) => {
+        const isHeading = /^#{1,6} /.test(p);
+        return {
+          id: uid('b'),
+          isHeading: isHeading || idx === 0,
+          activeParaIndex: 0,
+          paraVariants: [{ author: 'human', segments: [{ type: 'text', text: isHeading ? p.replace(/^#{1,6} /, '') : p }] }]
+        };
+      }),
+      overflow: []
+    };
+  }
+
+  function serializeDoc(d = doc) {
+    const body = docToCleanMarkdown(d);
+    const meta = { format: 'write-on', version: 1, bodyHash: hashString(body.trim()), doc: d };
+    // Escape "-->" so the JSON can never close the comment early.
+    const json = JSON.stringify(meta).replace(/-->/g, '--\\u003e');
+    return `${body}\n\n${META_OPEN}\n${json}\n${META_CLOSE}\n`;
+  }
+
+  function parseDocFile(text) {
+    const metaIdx = text.lastIndexOf(META_OPEN);
+    let body = text;
+    let meta = null;
+    if (metaIdx !== -1) {
+      const closeIdx = text.indexOf(META_CLOSE, metaIdx + META_OPEN.length);
+      if (closeIdx !== -1) {
+        try {
+          meta = JSON.parse(text.slice(metaIdx + META_OPEN.length, closeIdx).trim());
+          body = text.slice(0, metaIdx);
+        } catch (_) {
+          meta = null;
         }
       }
-    } catch (_) {}
-    return clone(window.WRITE_ON_SAMPLE_DOC);
+    }
+    if (meta && meta.doc && Array.isArray(meta.doc.blocks) && meta.doc.blocks.length) {
+      if (meta.bodyHash === hashString(body.trim())) return meta.doc;
+      // Body was edited in another editor: take the new text, keep the Overflow stash.
+      const fresh = markdownToDoc(body);
+      fresh.overflow = Array.isArray(meta.doc.overflow) ? meta.doc.overflow : [];
+      return fresh;
+    }
+    return markdownToDoc(body);
+  }
+
+  async function api(method, path, body) {
+    const res = await fetch(path, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
   }
 
   function persist() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(doc));
-    } catch (_) {}
+    store.dirty = true;
+    if (!store.available || !store.name) return;
+    clearTimeout(store.saveTimer);
+    store.saveTimer = setTimeout(() => { saveNow(); }, SAVE_DELAY_MS);
   }
+
+  // Saves are chained so two writes to the same file never race.
+  function saveNow() {
+    clearTimeout(store.saveTimer);
+    store.saveChain = store.saveChain.then(async () => {
+      if (!store.available || !store.name || !store.dirty) return;
+      store.dirty = false;
+      const payload = { content: serializeDoc() };
+      // Name files after their title while they still carry a placeholder name.
+      const title = getDocTitle();
+      if (/^untitled(-\d+)?\.md$/.test(store.name) && slugify(title) !== 'untitled') {
+        payload.rename_to = title;
+      }
+      try {
+        const info = await api('PUT', `/api/docs/${encodeURIComponent(store.name)}`, payload);
+        store.name = info.name;
+      } catch (err) {
+        store.dirty = true;
+        showToast(`Could not save ${store.name}: ${err.message}`);
+      }
+    });
+    return store.saveChain;
+  }
+
+  function resetEditorState() {
+    undoStack = [];
+    redoStack = [];
+    clearModes();
+    closeAltSidebar();
+    if (ui.markdownMode) {
+      ui.markdownMode = false;
+      el.toggleMarkdownBtn.classList.remove('active');
+      el.markdownView.classList.add('hidden');
+      el.canvas.classList.remove('hidden');
+    }
+  }
+
+  async function createDocument(sourceDoc, { toastMsg } = {}) {
+    if (!store.available) {
+      showToast('Start server.py to save documents as .md files');
+      return false;
+    }
+    await saveNow();
+    const newDoc = clone(sourceDoc);
+    try {
+      const info = await api('POST', '/api/docs', { title: getDocTitle(newDoc), content: serializeDoc(newDoc) });
+      doc = newDoc;
+      store.name = info.name;
+      store.dirty = false;
+      resetEditorState();
+      renderAll();
+      showToast(toastMsg || `Created ${info.name}`);
+      return true;
+    } catch (err) {
+      showToast(`Could not create document: ${err.message}`);
+      return false;
+    }
+  }
+
+  async function openDocument(name) {
+    await saveNow();
+    try {
+      const data = await api('GET', `/api/docs/${encodeURIComponent(name)}`);
+      doc = parseDocFile(data.content);
+      store.name = data.name;
+      store.dirty = false;
+      resetEditorState();
+      renderAll();
+      return true;
+    } catch (err) {
+      showToast(`Could not open ${name}: ${err.message}`);
+      return false;
+    }
+  }
+
+  async function listDocuments() {
+    const data = await api('GET', '/api/docs');
+    store.folder = data.folder || '';
+    return data.docs || [];
+  }
+
+  async function bootStore() {
+    let docs;
+    try {
+      docs = await listDocuments();
+      store.available = true;
+    } catch (_) {
+      store.available = false;
+      doc = clone(window.WRITE_ON_SAMPLE_DOC);
+      renderAll();
+      showToast('Not saving: run server.py to keep documents as .md files');
+      return;
+    }
+    if (docs.length) {
+      await openDocument(docs[0].name);
+    } else {
+      await createDocument(window.WRITE_ON_SAMPLE_DOC, { toastMsg: 'Created your first document from the sample essay' });
+    }
+  }
+
+  // Flush unsaved edits when the tab closes.
+  window.addEventListener('beforeunload', () => {
+    if (!store.available || !store.name || !store.dirty) return;
+    clearTimeout(store.saveTimer);
+    try {
+      fetch(`/api/docs/${encodeURIComponent(store.name)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: serializeDoc() }),
+        keepalive: true
+      });
+    } catch (_) {}
+  });
 
   function pushUndo() {
     undoStack.push(clone(doc));
@@ -252,6 +454,8 @@
     trimDoneBtn: document.getElementById('trim-done-btn'),
     saveBtn: document.getElementById('save-btn'),
     openBtn: document.getElementById('open-btn'),
+    docList: document.getElementById('doc-list'),
+    docFolder: document.getElementById('doc-folder'),
     postXBtn: document.getElementById('post-x-btn'),
     postLinkedinBtn: document.getElementById('post-linkedin-btn'),
     ctxMenu: document.getElementById('context-menu'),
@@ -1435,9 +1639,7 @@
     el.toggleMarkdownBtn.classList.toggle('active', ui.markdownMode);
     if (ui.markdownMode) {
       clearModes();
-      const md = doc.blocks
-        .map(b => (b.isHeading ? '# ' : '') + getBlockPlainText(b, { excludeGhosts: true }))
-        .join('\n\n');
+      const md = docToCleanMarkdown();
       el.markdownView.value = md;
       el.canvas.classList.add('hidden');
       el.markdownView.classList.remove('hidden');
@@ -1446,9 +1648,7 @@
       // Sync back if edited
       const raw = el.markdownView.value.trim();
       if (raw) {
-        const currentMd = doc.blocks
-          .map(b => (b.isHeading ? '# ' : '') + getBlockPlainText(b, { excludeGhosts: true }))
-          .join('\n\n');
+        const currentMd = docToCleanMarkdown();
         if (raw !== currentMd) {
           pushUndo();
           const paras = raw.split(/\n{2,}/);
@@ -1496,9 +1696,7 @@
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || 'write-on';
-    const md = doc.blocks
-      .map(b => (b.isHeading ? '# ' : '') + getBlockPlainText(b, { excludeGhosts: true }))
-      .join('\n\n');
+    const md = docToCleanMarkdown();
     downloadFile(`${titleSlug}.md`, md, 'text/markdown');
     showToast(`Exported ${titleSlug}.md`);
   }
@@ -1764,8 +1962,18 @@
   });
 
   // Bottom-left actions
-  el.saveBtn.addEventListener('click', exportJson);
-  el.openBtn.addEventListener('click', () => el.fileModal.classList.remove('hidden'));
+  async function saveToFileNow() {
+    if (!store.available || !store.name) {
+      showToast('Not saving: run server.py to keep documents as .md files');
+      return;
+    }
+    store.dirty = true;
+    await saveNow();
+    if (!store.dirty) showToast(`Saved ${store.name}`);
+  }
+
+  el.saveBtn.addEventListener('click', saveToFileNow);
+  el.openBtn.addEventListener('click', openFileModal);
   el.postXBtn.addEventListener('click', openXModal);
   el.postLinkedinBtn.addEventListener('mouseenter', dodgeLinkedin);
   el.postLinkedinBtn.addEventListener('click', (e) => {
@@ -1774,24 +1982,65 @@
   });
 
   // File modal actions
-  document.getElementById('doc-new-btn').addEventListener('click', () => {
-    pushUndo();
-    doc = clone(window.WRITE_ON_BLANK_DOC);
-    persist();
-    clearModes();
-    el.fileModal.classList.add('hidden');
-    renderAll();
-    showToast('Started a blank page');
+  // ---- Documents modal ----
+  function formatModified(ts) {
+    const d = new Date(ts * 1000);
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return sameDay
+      ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  async function renderDocList() {
+    const list = el.docList;
+    list.innerHTML = '';
+    if (!store.available) {
+      el.docFolder.textContent = 'Not saving. Run python3 server.py to keep documents as .md files.';
+      return;
+    }
+    let docs = [];
+    try {
+      await saveNow();
+      docs = await listDocuments();
+    } catch (err) {
+      el.docFolder.textContent = `Could not list documents: ${err.message}`;
+      return;
+    }
+    el.docFolder.textContent = `Saved as .md files in ${store.folder}`;
+    docs.forEach(info => {
+      const li = document.createElement('li');
+      li.className = 'doc-list-item' + (info.name === store.name ? ' current' : '');
+      const title = document.createElement('span');
+      title.className = 'doc-list-title';
+      title.textContent = info.title;
+      const meta = document.createElement('span');
+      meta.className = 'doc-list-meta';
+      meta.textContent = `${info.name} · ${formatModified(info.modified)}`;
+      li.append(title, meta);
+      li.addEventListener('click', async () => {
+        if (info.name !== store.name) await openDocument(info.name);
+        el.fileModal.classList.add('hidden');
+      });
+      list.appendChild(li);
+    });
+  }
+
+  function openFileModal() {
+    el.fileModal.classList.remove('hidden');
+    renderDocList();
+  }
+
+  document.getElementById('doc-new-btn').addEventListener('click', async () => {
+    if (await createDocument(window.WRITE_ON_BLANK_DOC)) {
+      el.fileModal.classList.add('hidden');
+      el.canvas.querySelector('.block-content')?.focus();
+    }
   });
 
-  document.getElementById('doc-sample-btn').addEventListener('click', () => {
-    pushUndo();
-    doc = clone(window.WRITE_ON_SAMPLE_DOC);
-    persist();
-    clearModes();
-    el.fileModal.classList.add('hidden');
-    renderAll();
-    showToast("Loaded Jason Fried's sample essay");
+  document.getElementById('doc-sample-btn').addEventListener('click', async () => {
+    if (await createDocument(window.WRITE_ON_SAMPLE_DOC, { toastMsg: "Created a copy of Jason Fried's sample essay" })) {
+      el.fileModal.classList.add('hidden');
+    }
   });
 
   document.getElementById('doc-import-btn').addEventListener('click', () => el.fileInput.click());
@@ -1808,39 +2057,32 @@
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
+      let imported;
       try {
         const text = String(reader.result || '');
         if (file.name.endsWith('.json')) {
           const parsed = JSON.parse(text);
-          if (parsed && Array.isArray(parsed.blocks)) {
-            pushUndo();
-            doc = parsed;
-          }
+          if (!parsed || !Array.isArray(parsed.blocks)) throw new Error('not a Write_On file');
+          imported = parsed;
         } else {
-          pushUndo();
-          const paras = text.trim().split(/\n{2,}/);
-          doc = {
-            version: 1,
-            blocks: paras.map((p, idx) => {
-              const isHeading = p.startsWith('# ');
-              return {
-                id: uid('b'),
-                isHeading: isHeading || idx === 0,
-                activeParaIndex: 0,
-                paraVariants: [{ author: 'human', segments: [{ type: 'text', text: isHeading ? p.slice(2) : p }] }]
-              };
-            }),
-            overflow: []
-          };
+          imported = parseDocFile(text);
         }
-        persist();
-        clearModes();
-        el.fileModal.classList.add('hidden');
-        renderAll();
-        showToast(`Opened ${file.name}`);
       } catch (err) {
         showToast('Could not parse file');
+        return;
+      }
+      if (store.available) {
+        // Imports become a new .md document in the documents folder.
+        if (await createDocument(imported, { toastMsg: `Imported ${file.name}` })) {
+          el.fileModal.classList.add('hidden');
+        }
+      } else {
+        doc = imported;
+        resetEditorState();
+        el.fileModal.classList.add('hidden');
+        renderAll();
+        showToast(`Opened ${file.name} (not saved: run server.py)`);
       }
     };
     reader.readAsText(file);
@@ -2009,7 +2251,7 @@
 
     if (mod && !e.shiftKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      exportJson();
+      saveToFileNow();
       return;
     }
 
@@ -2043,6 +2285,8 @@
     if (ui.overflowOpen) renderOverflow();
   }
 
-  // Initial render (starts clean with chrome-off, click word count top-left to turn on)
+  // Initial render (starts clean with chrome-off, click word count top-left to turn on),
+  // then open the most recent .md document from disk.
   renderAll();
+  bootStore();
 })();
